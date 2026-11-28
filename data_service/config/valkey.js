@@ -13,8 +13,13 @@ export const connectValkey = async () => {
       }
     ];
 
+    const credentials = {
+      password: process.env.VALKEY_PASSWORD
+    };
+
     glideClient = await GlideClient.createClient({
       addresses: addresses,
+      credentials: credentials,
       requestTimeout: 1000,
       reconnectStrategy: { numberOfRetries: 3, factor: 2 },
     });

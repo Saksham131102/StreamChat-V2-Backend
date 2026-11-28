@@ -2,6 +2,7 @@ import express from "express";
 import dotenv from "dotenv";
 import { closeDBConnection, connectDB } from "./config/db.js";
 import RoomRoute from "./routes/room.route.js";
+import { redisPub } from "./lib/redis.js";
 
 dotenv.config();
 
@@ -14,7 +15,8 @@ const PORT = process.env.PORT;
 const start_server = async () => {
   try {
     await Promise.all([
-      connectDB()
+      connectDB(),
+      redisPub.connect(), // connect the Valkey publisher on startup
     ]);
 
     app.use("/", RoomRoute);
@@ -34,7 +36,8 @@ const shutdown = async () => {
   try {
     console.log("Shutting down gracefully...");
     await Promise.all([
-      closeDBConnection()
+      closeDBConnection(),
+      redisPub.quit(),
     ]);
     console.log("All connections closed.");
     process.exit(0);

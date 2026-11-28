@@ -1,0 +1,21 @@
+{
+  "name": "realtime_service",
+  "version": "1.0.0",
+  "description": "Dedicated WebSocket gateway for StreamChat. Owns all Socket.IO connections, publishes to Valkey only.",
+  "license": "ISC",
+  "author": "Saksham",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bson": "^7.3.3",
+    "bullmq": "^5.78.0",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.1",
+    "ioredis": "^5.11.1",
+    "socket.io": "^4.8.3"
+  }
+}

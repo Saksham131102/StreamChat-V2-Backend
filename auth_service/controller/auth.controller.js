@@ -137,24 +137,7 @@ export const validateToken = async (req, res) => {
 
 export const refreshToken = async (req, res) => {
   try {
-    // 1. Check if token exists in cookies
-    const cookieHeader = req.headers.cookie;
-    if (!cookieHeader) {
-      return res.status(401).json({ error: "Unauthorized - No cookies provided" });
-    }
-
-    // A simple cookie parser logic since cookie-parser might not be installed, 
-    // but Express req.cookies requires cookie-parser. Let's install/use it or parse manually.
-    // Wait, let's just parse the cookie string to extract jwt_refreshToken safely.
-    let refreshTokenVal = null;
-    const cookies = cookieHeader.split("; ");
-    for (const cookie of cookies) {
-      const [name, value] = cookie.split("=");
-      if (name === "jwt_refreshToken") {
-        refreshTokenVal = value;
-        break;
-      }
-    }
+    const refreshTokenVal = req.cookies?.jwt_refreshToken;
 
     if (!refreshTokenVal) {
       return res.status(401).json({ error: "Unauthorized - No Refresh Token Provided" });
@@ -162,9 +145,6 @@ export const refreshToken = async (req, res) => {
 
     // 2. Verify token
     const decoded = jwt.verify(refreshTokenVal, process.env.JWT_REFRESH_SECRET);
-    if (!decoded) {
-      return res.status(401).json({ error: "Unauthorized - Invalid Refresh Token" });
-    }
 
     // 3. Look up user to ensure they still exist (optional but secure)
     const user = await prisma.user.findUnique({

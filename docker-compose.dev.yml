@@ -8,75 +8,55 @@ services:
       - ./nginx/proxy_params:/etc/nginx/proxy_params:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
     depends_on:
-      - auth_service
-      - chat_service
-      - data_service
+      auth_service:
+        condition: service_healthy
+      chat_service:
+        condition: service_healthy
+      data_service:
+        condition: service_healthy
+      room_service:
+        condition: service_healthy
+      realtime_service:
+        condition: service_healthy
     networks:
       - microservice_network
-  
+
   valkey:
     image: valkey/valkey:8
     ports:
       - "6379:6379"
+    command: >
+      valkey-server
+      --requirepass ${VALKEY_PASSWORD}
+      --bind 0.0.0.0
     networks:
       - microservice_network
     restart: always
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 5s
-  
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=flemoid13
-      - POSTGRES_DB=postgres
-    volumes:
-      - ./postgres:/var/lib/postgresql/data
-    ports:
-      - "5433:5432"
-    networks:
-      - microservice_network
-    restart: always
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 15s
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-    deploy:
-      resources:
-        limits:
-          cpus: '0.5'
-          memory: 512M
-        reservations:
-          memory: 256M
 
   auth_service:
     build:
       context: ./auth_service
       dockerfile: Dockerfile
-    command: sh -c "npx prisma generate && npx prisma migrate dev --name init && node --watch index.js"
+    command: sh -c "npx prisma generate && npx prisma migrate deploy && node --watch index.js"
     volumes:
       - ./auth_service:/usr/src/app
       - /usr/src/app/node_modules
-    environment:
-      - PORT=3000
-      - NODE_ENV=development
-      - DATABASE_URL=${AUTH_DB_URI}
+    env_file:
+      - ./auth_service/.env
     expose:
       - "3000"
-    depends_on:
-      postgres:
-        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     networks:
       - microservice_network
 
@@ -88,17 +68,19 @@ services:
     volumes:
       - ./chat_service:/usr/src/app
       - /usr/src/app/node_modules
-    environment:
-      - PORT=3001
-      - NODE_ENV=development
-      - MONGODB_URI=${CHAT_DB_URI}
-      - REDIS_HOST=valkey
-      - REDIS_PORT=6379
+    env_file:
+      - ./chat_service/.env
     expose:
       - "3001"
     depends_on:
       valkey:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     networks:
       - microservice_network
 
@@ -110,19 +92,22 @@ services:
     volumes:
       - ./data_service:/usr/src/app
       - /usr/src/app/node_modules
-    environment:
-      - PORT=3002
-      - NODE_ENV=development
-      - VALKEY_HOST=valkey
-      - VALKEY_PORT=6379
+    env_file:
+      - ./data_service/.env
     expose:
       - "3002"
     depends_on:
       valkey:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3002/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     networks:
       - microservice_network
-  
+
   room_service:
     build:
       context: ./room_service
@@ -131,11 +116,43 @@ services:
     volumes:
       - ./room_service:/usr/src/app
       - /usr/src/app/node_modules
-    environment:
-      - PORT=3003
-      - NODE_ENV=development
+    env_file:
+      - ./room_service/.env
     expose:
       - "3003"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3003/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - microservice_network
+
+  realtime_service:
+    build:
+      context: ./realtime_service
+      dockerfile: Dockerfile
+    command: node --watch index.js
+    volumes:
+      - ./realtime_service:/usr/src/app
+      - /usr/src/app/node_modules
+    env_file:
+      - ./realtime_service/.env
+    expose:
+      - "3004"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3004/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
     networks:
       - microservice_network
 

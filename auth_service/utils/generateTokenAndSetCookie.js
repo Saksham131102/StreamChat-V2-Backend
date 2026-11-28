@@ -9,7 +9,7 @@ export const generateTokenAndSetCookie = (userId, res) => {
   });
   res.cookie("jwt_refreshToken", refreshToken, {
     httpOnly: true, // prevents javascript access
-    secure: true, // only over https
+    secure: process.env.COOKIE_SECURE !== "false", // true for https, false for dev
     sameSite: "strict",
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });

@@ -1,13 +1,29 @@
-import mongoose from "mongoose";
-import { addMessageJob } from "../queues/messageQueue.js";
+import { Queue } from "bullmq";
+import { ObjectId } from "bson";
+import { bullClient } from "../lib/redis.js";
+
+// This queue is shared with chat_service — realtime_service ENQUEUES,
+// chat_service's messageWorker.js DEQUEUES and writes to MongoDB.
+const messageWriteQueue = new Queue("message-write", {
+  connection: bullClient,
+  defaultJobOptions: {
+    attempts: 3,
+    backoff: {
+      type: "exponential",
+      delay: 1000,
+    },
+    removeOnComplete: 100, // keep last 100 completed jobs for inspection
+    removeOnFail: 200,
+  },
+});
 
 /**
- * Register all Socket.IO event handlers.
+ * Register all Socket.IO event handlers on the server instance.
  * @param {import("socket.io").Server} io
  */
-export const registerChatSocket = (io) => {
+export const registerRealtimeSocket = (io) => {
   io.on("connection", (socket) => {
-    const userId = socket.handshake.auth?.userId;
+    const userId   = socket.handshake.auth?.userId;
     const username = socket.handshake.auth?.username;
 
     console.log(`[Socket] Connected: socketId=${socket.id}, userId=${userId}`);
@@ -29,35 +45,35 @@ export const registerChatSocket = (io) => {
         return;
       }
 
-      // Generate a Mongoose ObjectId — stays consistent between broadcast and DB write
-      const _id = new mongoose.Types.ObjectId();
-      const timestamp = new Date().toISOString();
-
+      // Generate a stable ObjectId — stays consistent between broadcast and DB write
       const messageObj = {
-        _id: _id.toString(),
+        _id: new ObjectId().toString(),
         roomId,
         userId,
         username,
         message: message.trim(),
-        timestamp,
+        timestamp: new Date().toISOString(),
       };
 
-      // 1. Enqueue for async DB write (non-blocking)
+      // 1. Instantly broadcast to everyone in the room (<2ms, no DB wait)
+      io.to(roomId).emit("new_message", messageObj);
+
+      // 2. Enqueue for async MongoDB write in chat_service worker
       try {
-        await addMessageJob(messageObj);
+        await messageWriteQueue.add("write-message", messageObj, {
+          jobId: messageObj._id, // idempotency: same message never written twice
+        });
       } catch (err) {
         console.error("[Socket] Failed to enqueue message:", err.message);
-        // Don't block broadcast even if queue fails
+        // Broadcast already happened — don't surface this to the client
       }
-
-      // 2. Instantly broadcast to everyone in the room (including sender)
-      io.to(roomId).emit("new_message", messageObj);
     });
 
     // ── media_sync ─────────────────────────────────────────────────────────────
+    // Pure in-memory fan-out: play/pause/seek events never need a DB write
     socket.on("media_sync", (payload) => {
       if (!payload?.roomId) return;
-      // Broadcast to other participants in the room except the sender
+      // Broadcast to all other participants in the room (not back to sender)
       socket.to(payload.roomId).emit("media_sync", {
         ...payload,
         senderId: userId,
@@ -67,7 +83,7 @@ export const registerChatSocket = (io) => {
     // ── request_media_sync ─────────────────────────────────────────────────────
     socket.on("request_media_sync", ({ roomId }) => {
       if (!roomId) return;
-      // Ask host / existing room participants to send current playback state
+      // Ask host / existing participants to send their current playback state
       socket.to(roomId).emit("request_media_sync", {
         requesterSocketId: socket.id,
         requesterUserId: userId,
@@ -84,8 +100,8 @@ export const registerChatSocket = (io) => {
     });
 
     // ── disconnecting ──────────────────────────────────────────────────────────
+    // Fires before rooms are left — still has access to socket.rooms
     socket.on("disconnecting", () => {
-      // Notify rooms that the user is disconnecting
       for (const roomId of socket.rooms) {
         if (roomId !== socket.id) {
           socket.to(roomId).emit("user_left", { userId, username });

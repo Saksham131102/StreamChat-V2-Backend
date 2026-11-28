@@ -17,7 +17,7 @@ export const connectDB = async (retries = process.env.DB_RETRY_LIMIT || 5) => {
     }
 
     await new Promise((resolve) => {
-      setTimeout(resolve, process.env.DB_RETRY_LIMIT || 5000);
+      setTimeout(resolve, Number(process.env.DB_RETRY_DELAY) || 5000);
     });
 
     return connectDB(retries - 1);
@@ -30,6 +30,6 @@ export const closeDBConnection = async () => {
     console.log("MongoDB connection closed.");
   } catch (error) {
     console.error('Error closing MongoDB connection: ', error);
-    throw new Error;
+    throw error;
   }
 }

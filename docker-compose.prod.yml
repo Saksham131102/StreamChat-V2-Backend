@@ -14,6 +14,10 @@ services:
         condition: service_healthy
       data_service:
         condition: service_healthy
+      room_service:
+        condition: service_healthy
+      realtime_service:
+        condition: service_healthy
     networks:
       - microservice_network
     restart: always
@@ -34,11 +38,10 @@ services:
     image: valkey/valkey:8
     command: >
       valkey-server
-      --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
       --requirepass ${VALKEY_PASSWORD}
       --bind 0.0.0.0
-      --protected-mode yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
     expose:
       - "6379"
     volumes:
@@ -66,24 +69,23 @@ services:
           memory: 128M
 
   auth_service:
-    build: ./auth_service
-    environment:
-      - PORT=3000
-      - NODE_ENV=production
-      - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}
-      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
-      - DB_URI=${AUTH_DB_URI}
+    build:
+      context: ./auth_service
+      dockerfile: Dockerfile
+    command: sh -c "npx prisma generate && npx prisma migrate deploy && node index.js"
+    env_file:
+      - ./auth_service/.env
     expose:
       - "3000"
-    networks:
-      - microservice_network
-    restart: always
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/healthz"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 15s
+    networks:
+      - microservice_network
+    restart: always
     logging:
       driver: "json-file"
       options:
@@ -98,22 +100,26 @@ services:
           memory: 256M
 
   chat_service:
-    build: ./chat_service
-    environment:
-      - PORT=3001
-      - NODE_ENV=production
-      - DB_URI=${CHAT_DB_URI}
+    build:
+      context: ./chat_service
+      dockerfile: Dockerfile
+    command: node index.js
+    env_file:
+      - ./chat_service/.env
     expose:
       - "3001"
-    networks:
-      - microservice_network
-    restart: always
+    depends_on:
+      valkey:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3001/healthz"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 15s
+    networks:
+      - microservice_network
+    restart: always
     logging:
       driver: "json-file"
       options:
@@ -128,26 +134,26 @@ services:
           memory: 256M
 
   data_service:
-    build: ./data_service
-    environment:
-      - PORT=3002
-      - NODE_ENV=production
-      - DB_URI=${DATA_DB_URI}
-      - VALKEY_HOST=valkey
-      - VALKEY_PORT=6379
+    build:
+      context: ./data_service
+      dockerfile: Dockerfile
+    command: node index.js
+    env_file:
+      - ./data_service/.env
     expose:
       - "3002"
     depends_on:
-      - valkey
-    networks:
-      - microservice_network
-    restart: always
+      valkey:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3002/healthz"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3002/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 15s
+    networks:
+      - microservice_network
+    restart: always
     logging:
       driver: "json-file"
       options:
@@ -161,6 +167,77 @@ services:
         reservations:
           memory: 256M
 
+  room_service:
+    build:
+      context: ./room_service
+      dockerfile: Dockerfile
+    command: node index.js
+    env_file:
+      - ./room_service/.env
+    expose:
+      - "3003"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3003/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - microservice_network
+    restart: always
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  realtime_service:
+    build:
+      context: ./realtime_service
+      dockerfile: Dockerfile
+    command: node index.js
+    env_file:
+      - ./realtime_service/.env
+    expose:
+      - "3004"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3004/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - microservice_network
+    restart: always
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          memory: 128M
+
 networks:
   microservice_network:
     driver: bridge
+
+volumes:
+  valkey-data:

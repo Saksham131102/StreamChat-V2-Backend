@@ -1,6 +1,6 @@
 import Room from "../model/room.model.js";
 import bcrypt from "bcrypt";
-import axios from "axios";
+import { redisPub } from "../lib/redis.js";
 
 export const createRoom = async (req, res) => {
     try {
@@ -266,12 +266,22 @@ export const closeRoom = async (req, res) => {
             });
         }
 
-        // Step 1: Delete all conversations and chat messages from chat_service database
-        // and notify connected participants via WebSocket
+        // Step 1:
+        //   a) Tell realtime_service to broadcast "room_closed" to all sockets in the room
+        //   b) Tell chat_service to delete the room's messages from MongoDB
+        // Both services are decoupled — they subscribe to these Valkey channels independently.
         try {
-            await axios.delete(`http://chat_service:3001/${roomId}`);
-        } catch (chatError) {
-            console.error("Error clearing chat messages in chat_service:", chatError.message);
+            await Promise.all([
+                // Triggers realtime_service → broadcasts "room_closed" socket event + kicks sockets
+                redisPub.publish("realtime:room:events", JSON.stringify({
+                    event: "room_closed",
+                    roomId,
+                })),
+                // Triggers chat_service → deletes messages from MongoDB
+                redisPub.publish("realtime:chat:delete", JSON.stringify({ roomId })),
+            ]);
+        } catch (pubError) {
+            console.error("[room] Error publishing room close events to Valkey:", pubError.message);
         }
 
         // Step 2: Delete the room completely from DB

@@ -1,6 +1,6 @@
 import express from "express";
 import healthRoute from "./health.route.js";
-import { fetchAllMessagesController, deleteRoomMessagesController } from "../controller/chat.controller.js";
+import { fetchAllMessagesController } from "../controller/chat.controller.js";
 
 const router = express.Router();
 
@@ -13,7 +13,11 @@ router.get("/", (req, res) => {
   });
 });
 
+// Fetch paginated messages for a room — used by the frontend on room join
 router.get("/:roomId", fetchAllMessagesController);
-router.delete("/:roomId", deleteRoomMessagesController);
+
+// DELETE /:roomId has been removed — room_service now publishes to
+// "realtime:chat:delete" Valkey channel instead of calling this HTTP endpoint.
+// chat_service subscribes to that channel in index.js and deletes messages internally.
 
 export default router;
