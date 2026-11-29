@@ -1,5 +1,6 @@
 import Room from "../model/room.model.js";
 import bcrypt from "bcrypt";
+import axios from "axios";
 import { redisPub } from "../lib/redis.js";
 
 export const createRoom = async (req, res) => {
