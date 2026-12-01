@@ -1,6 +1,9 @@
 import { Queue } from "bullmq";
 import { ObjectId } from "bson";
-import { bullClient } from "../lib/redis.js";
+import { bullClient, pubClient } from "../lib/redis.js";
+
+const ROOM_PLAYBACK_TTL_SEC = 24 * 60 * 60; // 24 hours
+const MAX_HOST_ONE_WAY_COMP_MS = 500;       // clamp uplink backdate against spoofing/outliers
 
 // This queue is shared with chat_service — realtime_service ENQUEUES,
 // chat_service's messageWorker.js DEQUEUES and writes to MongoDB.
@@ -69,21 +72,101 @@ export const registerRealtimeSocket = (io) => {
       }
     });
 
-    // ── media_sync ─────────────────────────────────────────────────────────────
-    // Pure in-memory fan-out: play/pause/seek events never need a DB write
-    socket.on("media_sync", (payload) => {
-      if (!payload?.roomId) return;
-      // Broadcast to all other participants in the room (not back to sender)
-      socket.to(payload.roomId).emit("media_sync", {
-        ...payload,
-        senderId: userId,
+    // ── clock:ping / clock:pong (Cristian's algorithm clock sync) ──────────────
+    // Pure in-memory sub-millisecond reply (zero DB / Valkey calls) so every client
+    // can lock a monotonic offset to the authoritative server clock.
+    socket.on("clock:ping", (payload = {}) => {
+      const { clientTs, lastRttMs } = payload;
+      if (typeof clientTs !== "number" || !Number.isFinite(clientTs)) return;
+
+      if (typeof lastRttMs === "number" && Number.isFinite(lastRttMs) && lastRttMs > 0) {
+        socket.data.rttMs = Math.min(2000, lastRttMs);
+      }
+
+      socket.emit("clock:pong", {
+        clientTs,
+        serverTs: Date.now(),
       });
     });
 
+    // ── media_sync ─────────────────────────────────────────────────────────────
+    // Stamp an authoritative server anchor timestamp (backdated by the host's
+    // measured one-way uplink delay when playing) so viewers project exact live
+    // playback position instead of seeking to a stale currentTime.
+    socket.on("media_sync", (payload) => {
+      if (!payload?.roomId || typeof payload.currentTime !== "number" || !Number.isFinite(payload.currentTime)) {
+        return;
+      }
+
+      const now = Date.now();
+      const paused =
+        payload.type === "pause"
+          ? true
+          : payload.type === "play"
+            ? false
+            : Boolean(payload.paused);
+      const playbackRate =
+        typeof payload.playbackRate === "number" && Number.isFinite(payload.playbackRate) && payload.playbackRate > 0
+          ? payload.playbackRate
+          : 1;
+
+      const measuredHostRtt =
+        typeof payload.hostRttMs === "number" && Number.isFinite(payload.hostRttMs) && payload.hostRttMs > 0
+          ? payload.hostRttMs
+          : typeof socket.data.rttMs === "number"
+            ? socket.data.rttMs
+            : 0;
+      const hostOneWayMs = Math.min(MAX_HOST_ONE_WAY_COMP_MS, Math.max(0, measuredHostRtt / 2));
+      const anchorServerTs = paused ? now : now - Math.round(hostOneWayMs);
+
+      const syncedPayload = {
+        ...payload,
+        currentTime: Math.max(0, payload.currentTime),
+        anchorTime: Math.max(0, payload.currentTime),
+        anchorServerTs,
+        serverTs: now,
+        paused,
+        playbackRate,
+        senderId: userId,
+      };
+
+      // Broadcast to all other participants in the room (not back to sender)
+      socket.to(payload.roomId).emit("media_sync", syncedPayload);
+
+      // Cache latest playback anchor in Valkey so late joiners sync in 1 hop
+      // across any realtime_service replica (non-blocking).
+      pubClient
+        .set(
+          `room:playback:${payload.roomId}`,
+          JSON.stringify(syncedPayload),
+          "EX",
+          ROOM_PLAYBACK_TTL_SEC
+        )
+        .catch((err) => {
+          console.error("[Socket] Failed to cache room playback anchor:", err.message);
+        });
+    });
+
     // ── request_media_sync ─────────────────────────────────────────────────────
-    socket.on("request_media_sync", ({ roomId }) => {
+    socket.on("request_media_sync", async ({ roomId } = {}) => {
       if (!roomId) return;
-      // Ask host / existing participants to send their current playback state
+
+      // Fast path: serve cached authoritative anchor directly from Valkey
+      try {
+        const cached = await pubClient.get(`room:playback:${roomId}`);
+        if (cached) {
+          const anchor = JSON.parse(cached);
+          socket.emit("media_sync", {
+            ...anchor,
+            type: "sync",
+          });
+          return;
+        }
+      } catch (err) {
+        console.error("[Socket] Failed to read cached playback anchor:", err.message);
+      }
+
+      // Fallback: ask host / existing participants if no anchor cached yet
       socket.to(roomId).emit("request_media_sync", {
         requesterSocketId: socket.id,
         requesterUserId: userId,

@@ -58,13 +58,17 @@ const bootstrap = async () => {
 
         if (event === "room_closed") {
           console.log(`[realtime] room_closed received for roomId=${roomId}`);
-          // Notify all connected clients in the room
-          io.to(roomId).emit("room_closed", {
+          // Use io.local because every replica already received this Valkey Pub/Sub event;
+          // emitting locally avoids N x N duplicate broadcasts across the Redis adapter.
+          io.local.to(roomId).emit("room_closed", {
             roomId,
             message: "Watch party has been closed by the host",
           });
-          // Kick all sockets out of the Socket.IO room
-          io.in(roomId).socketsLeave(roomId);
+          io.local.in(roomId).socketsLeave(roomId);
+          // Clean up cached playback anchor for the closed room
+          pubClient.del(`room:playback:${roomId}`).catch((err) => {
+            console.error("[realtime] Failed to delete room playback anchor:", err.message);
+          });
         }
       } catch (err) {
         console.error("[realtime] Failed to handle realtime:room:events message:", err.message);
