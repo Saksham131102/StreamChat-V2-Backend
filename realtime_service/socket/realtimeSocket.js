@@ -55,6 +55,7 @@ export const registerRealtimeSocket = (io) => {
         userId,
         username,
         message: message.trim(),
+        reactions: [],
         timestamp: new Date().toISOString(),
       };
 
@@ -69,6 +70,40 @@ export const registerRealtimeSocket = (io) => {
       } catch (err) {
         console.error("[Socket] Failed to enqueue message:", err.message);
         // Broadcast already happened — don't surface this to the client
+      }
+    });
+
+    // ── react_message (WhatsApp-style: 1 reaction per user per message) ───────
+    socket.on("react_message", async ({ roomId, messageId, emoji, action } = {}) => {
+      if (!roomId || !messageId || typeof emoji !== "string") return;
+      if (!userId || !username) {
+        socket.emit("error", { message: "Unauthorized" });
+        return;
+      }
+      if (!socket.rooms.has(roomId)) return;
+      if (!ObjectId.isValid(messageId)) return;
+
+      const trimmedEmoji = emoji.trim();
+      if (!trimmedEmoji || trimmedEmoji.length > 16) return;
+      const normalizedAction = action === "remove" ? "remove" : "add";
+
+      const reactionEvent = {
+        roomId,
+        messageId,
+        emoji: trimmedEmoji,
+        userId,
+        username,
+        action: normalizedAction,
+      };
+
+      // 1. Instantly broadcast to everyone in the room (<2ms, no DB wait)
+      io.to(roomId).emit("message_reaction", reactionEvent);
+
+      // 2. Enqueue for async MongoDB persistence in chat_service worker
+      try {
+        await messageWriteQueue.add("react-message", reactionEvent);
+      } catch (err) {
+        console.error("[Socket] Failed to enqueue message reaction:", err.message);
       }
     });
 

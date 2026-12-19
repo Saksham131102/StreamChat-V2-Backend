@@ -7,16 +7,70 @@ export const startMessageWorker = () => {
   const worker = new Worker(
     "message-write",
     async (job) => {
+      if (job.name === "react-message") {
+        const { messageId, roomId, emoji, userId, username, action } = job.data;
+        if (!mongoose.Types.ObjectId.isValid(messageId)) return;
+
+        const objectId = new mongoose.Types.ObjectId(messageId);
+        let result;
+
+        if (action === "remove") {
+          result = await Message.updateOne(
+            { _id: objectId, roomId },
+            { $pull: { reactions: { userId, emoji } } }
+          );
+        } else {
+          // WhatsApp-style: 1 reaction per user per message (atomic & idempotent)
+          result = await Message.updateOne(
+            { _id: objectId, roomId },
+            [
+              {
+                $set: {
+                  reactions: {
+                    $concatArrays: [
+                      {
+                        $filter: {
+                          input: { $ifNull: ["$reactions", []] },
+                          as: "r",
+                          cond: { $ne: ["$$r.userId", userId] },
+                        },
+                      },
+                      [{ emoji, userId, username }],
+                    ],
+                  },
+                },
+              },
+            ],
+            { updatePipeline: true }
+          );
+        }
+
+        // Write-behind race guard: if reaction ran before write-message inserted the doc,
+        // throw so BullMQ retries with exponential backoff once the message exists.
+        if (result.matchedCount === 0) {
+          throw new Error(`Message ${messageId} not yet persisted for reaction (${action})`);
+        }
+
+        console.log(`[Worker] Reaction (${action} ${emoji}) persisted on message ${messageId}`);
+        return;
+      }
+
       const { _id, roomId, userId, username, message, timestamp } = job.data;
 
-      await Message.create({
-        _id: new mongoose.Types.ObjectId(_id),
-        roomId,
-        userId,
-        username,
-        message,
-        timestamp: new Date(timestamp),
-      });
+      try {
+        await Message.create({
+          _id: new mongoose.Types.ObjectId(_id),
+          roomId,
+          userId,
+          username,
+          message,
+          reactions: [],
+          timestamp: new Date(timestamp),
+        });
+      } catch (err) {
+        // Idempotent retry safety: ignore duplicate key if already inserted
+        if (err?.code !== 11000) throw err;
+      }
 
       console.log(`[Worker] Message ${_id} written to DB`);
     },
