@@ -3,6 +3,41 @@ import bcrypt from "bcrypt";
 import axios from "axios";
 import { redisPub } from "../lib/redis.js";
 
+const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+
+const extractYouTubeVideoId = (input) => {
+    if (!input || typeof input !== "string") return null;
+    const trimmed = input.trim();
+    if (YOUTUBE_ID_REGEX.test(trimmed)) return trimmed;
+
+    try {
+        const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+        const url = new URL(normalized);
+        const host = url.hostname.replace(/^www\./i, "").toLowerCase();
+
+        let candidate = null;
+        if (host === "youtu.be") {
+            candidate = url.pathname.split("/").filter(Boolean)[0] || null;
+        } else if (
+            host === "youtube.com" ||
+            host === "m.youtube.com" ||
+            host === "music.youtube.com" ||
+            host === "youtube-nocookie.com"
+        ) {
+            if (url.pathname === "/watch") {
+                candidate = url.searchParams.get("v");
+            } else {
+                const match = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{11})/);
+                candidate = match ? match[1] : null;
+            }
+        }
+
+        return candidate && YOUTUBE_ID_REGEX.test(candidate) ? candidate : null;
+    } catch {
+        return null;
+    }
+};
+
 export const createRoom = async (req, res) => {
     try {
         const {
@@ -10,6 +45,10 @@ export const createRoom = async (req, res) => {
             is_private,
             media_id,
             password,
+            source_type,
+            youtube_video_id,
+            youtube_url,
+            youtube_title,
         } = req.body;
 
         const host_id = req.headers['x-user-id'];
@@ -26,6 +65,22 @@ export const createRoom = async (req, res) => {
                 status: "fail",
                 message: "Room name is required",
             });
+        }
+
+        const resolvedSourceType = source_type === "youtube" ? "youtube" : "catalog";
+        let resolvedYouTubeId = "";
+        let resolvedYouTubeTitle = "";
+
+        if (resolvedSourceType === "youtube") {
+            const extracted = extractYouTubeVideoId(youtube_video_id || youtube_url);
+            if (!extracted) {
+                return res.status(400).json({
+                    status: "fail",
+                    message: "A valid YouTube URL or video ID is required for YouTube watch parties",
+                });
+            }
+            resolvedYouTubeId = extracted;
+            resolvedYouTubeTitle = typeof youtube_title === "string" ? youtube_title.trim().slice(0, 160) : "";
         }
 
         let hashedPassword = undefined;
@@ -45,7 +100,10 @@ export const createRoom = async (req, res) => {
             room_name,
             is_private: is_private || false,
             host_id,
-            media_id,
+            media_id: resolvedSourceType === "catalog" ? media_id : undefined,
+            source_type: resolvedSourceType,
+            youtube_video_id: resolvedYouTubeId,
+            youtube_title: resolvedYouTubeTitle,
             password: hashedPassword,
             participants: [host_id],
             expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
@@ -295,6 +353,92 @@ export const closeRoom = async (req, res) => {
 
     } catch (error) {
         console.error("Error in closeRoom controller --> ", error.message);
+        return res.status(500).json({
+            status: "error",
+            message: "Internal server error",
+        });
+    }
+};
+
+export const updateRoomVideo = async (req, res) => {
+    try {
+        const { roomId, youtube_video_id, youtube_url, youtube_title } = req.body;
+        const host_id = req.headers['x-user-id'];
+
+        if (!host_id) {
+            return res.status(401).json({
+                status: "fail",
+                message: "Unauthorized",
+            });
+        }
+
+        if (!roomId) {
+            return res.status(400).json({
+                status: "fail",
+                message: "Room Id is required",
+            });
+        }
+
+        const extractedId = extractYouTubeVideoId(youtube_video_id || youtube_url);
+        if (!extractedId) {
+            return res.status(400).json({
+                status: "fail",
+                message: "Please provide a valid YouTube URL or video ID",
+            });
+        }
+
+        const room = await Room.findById(roomId);
+        if (!room) {
+            return res.status(404).json({
+                status: "fail",
+                message: "Room not found",
+            });
+        }
+
+        if (room.host_id.toString() !== host_id.toString()) {
+            return res.status(403).json({
+                status: "fail",
+                message: "Only the host can switch the room video",
+            });
+        }
+
+        if (room.source_type !== "youtube") {
+            return res.status(400).json({
+                status: "fail",
+                message: "Video switching is only supported in YouTube watch party rooms",
+            });
+        }
+
+        const cleanTitle = typeof youtube_title === "string" ? youtube_title.trim().slice(0, 160) : "";
+
+        room.youtube_video_id = extractedId;
+        room.youtube_title = cleanTitle;
+        await room.save();
+
+        try {
+            await redisPub.publish(
+                "realtime:room:events",
+                JSON.stringify({
+                    event: "room_video_changed",
+                    roomId,
+                    youtube_video_id: extractedId,
+                    youtube_title: cleanTitle,
+                })
+            );
+        } catch (pubError) {
+            console.error("[room] Error publishing room_video_changed event to Valkey:", pubError.message);
+        }
+
+        return res.status(200).json({
+            status: "success",
+            message: "Room video updated successfully",
+            data: {
+                youtube_video_id: extractedId,
+                youtube_title: cleanTitle,
+            },
+        });
+    } catch (error) {
+        console.error("Error in updateRoomVideo controller --> ", error.message);
         return res.status(500).json({
             status: "error",
             message: "Internal server error",

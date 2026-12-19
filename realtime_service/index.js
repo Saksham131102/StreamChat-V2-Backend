@@ -69,6 +69,20 @@ const bootstrap = async () => {
           pubClient.del(`room:playback:${roomId}`).catch((err) => {
             console.error("[realtime] Failed to delete room playback anchor:", err.message);
           });
+        } else if (event === "room_video_changed") {
+          const { youtube_video_id, youtube_title } = parsed;
+          console.log(
+            `[realtime] room_video_changed received for roomId=${roomId}, youtube_video_id=${youtube_video_id}`
+          );
+          // Clear stale playback anchor from the previous video before notifying room members
+          pubClient.del(`room:playback:${roomId}`).catch((err) => {
+            console.error("[realtime] Failed to reset room playback anchor:", err.message);
+          });
+          io.local.to(roomId).emit("room_video_changed", {
+            roomId,
+            youtube_video_id,
+            youtube_title: youtube_title || "",
+          });
         }
       } catch (err) {
         console.error("[realtime] Failed to handle realtime:room:events message:", err.message);

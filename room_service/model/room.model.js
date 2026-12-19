@@ -23,6 +23,21 @@ const roomSchema = new mongoose.Schema(
         media_id: {
             type: String,
         },
+        source_type: {
+            type: String,
+            enum: ["catalog", "youtube"],
+            default: "catalog",
+        },
+        youtube_video_id: {
+            type: String,
+            trim: true,
+            default: "",
+        },
+        youtube_title: {
+            type: String,
+            trim: true,
+            default: "",
+        },
         // join_code: {
         //     type: String,
         //     // will be automatically generated in backend

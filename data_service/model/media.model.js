@@ -15,6 +15,7 @@ const streamAssetSchema = new mongoose.Schema(
     public_id: { type: String, default: "" },
     hls_url: { type: String, default: "" },
     dash_url: { type: String, default: "" },
+    youtube_id: { type: String, default: "" },
   },
   { _id: false },
 );
