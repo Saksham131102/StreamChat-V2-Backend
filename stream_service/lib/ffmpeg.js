@@ -42,7 +42,7 @@ export async function getDirectorySize(dir) {
  * keyframe-aligned VOD HLS (.m3u8 + 6s .ts segments).
  *
  * Default ~1000k video + 128k audio (~1.13 Mbps total) keeps a 2-hour movie around
- * ~950 MB so up to 10 full movies fit comfortably inside Cloudflare R2's 10 GB free tier.
+ * ~950 MB for fast streaming and efficient disk usage.
  */
 export async function transcodeToHls({
   inputPath,
